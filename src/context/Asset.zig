@@ -18,7 +18,7 @@ const PathName = PathTable.PathName;
 const html = @import("../render/html.zig");
 const join = @import("../root.zig").join;
 const Signature = @import("doctypes.zig").Signature;
-const ZineBuild = @import("../Build.zig");
+const HashedAsset = @import("../HashedAsset.zig");
 
 _meta: struct {
     ref: []const u8,
@@ -175,23 +175,24 @@ pub const Builtins = struct {
             }) catch unreachable;
 
             const index = b.site_assets.getIndex(asset._meta.url).?;
-            const digest = b.siteAssetDigest(
+            const hashed = &b.site_assets_hashed[index];
+            const digest = hashed.getDigest(
                 ctx._meta.io,
                 gpa,
-                index,
+                b.site_assets_dir,
                 sub_path,
             ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return .{ .err = "i/o error while reading asset file" },
             };
-            _ = b.site_assets_hashed[index].rc.fetchAdd(1, .acq_rel);
+            _ = hashed.rc.fetchAdd(1, .acq_rel);
 
             var buf: Writer.Allocating = .init(gpa);
             errdefer buf.deinit();
 
             const w = &buf.writer;
             html.printAssetUrlPrefix(ctx, ctx.page, w) catch return error.OutOfMemory;
-            ZineBuild.writeHashedPath(w, sub_path, digest) catch return error.OutOfMemory;
+            HashedAsset.writePath(w, sub_path, digest) catch return error.OutOfMemory;
 
             return Value.from(gpa, buf.written());
         }

@@ -13,6 +13,7 @@ const fatal = @import("fatal.zig");
 const worker = @import("worker.zig");
 pub const context = @import("context.zig");
 const Build = @import("Build.zig");
+const HashedAsset = @import("HashedAsset.zig");
 const Variant = @import("Variant.zig");
 const StringTable = @import("StringTable.zig");
 const String = StringTable.String;
@@ -651,7 +652,7 @@ pub fn run(
 
         const asset_dir_map = try build.scanSiteAssets(io, gpa, arena);
         build.site_assets_hashed = try gpa.alloc(
-            Build.HashedAsset,
+            HashedAsset,
             build.site_assets.entries.len,
         );
         @memset(build.site_assets_hashed, .{});
@@ -1830,7 +1831,7 @@ pub fn run(
                 assert(hashed.state.raw == .ready);
                 var hashed_buf: [std.fs.max_path_bytes]u8 = undefined;
                 var hashed_w: Writer = .fixed(&hashed_buf);
-                Build.writeHashedPath(
+                HashedAsset.writePath(
                     &hashed_w,
                     std.mem.trimStart(u8, path, "/"),
                     &hashed.digest,
