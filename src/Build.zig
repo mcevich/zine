@@ -3,6 +3,7 @@ const Build = @This();
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
 const assert = std.debug.assert;
 const tracy = @import("tracy");
 const ziggy = @import("ziggy");
@@ -48,6 +49,9 @@ layouts_dir: Io.Dir,
 templates: Templates = .{},
 site_assets_dir: Io.Dir,
 site_assets: Assets = .empty,
+/// Content hash state of each site asset, indexed like `site_assets`.
+/// Filled lazily by `Asset.linkHashed()`, see `HashedAsset`.
+site_assets_hashed: []HashedAsset = &.{},
 i18n_dir: Io.Dir,
 // Translation key map. Each entry is a slice with the same length as the
 // number of variants.
@@ -71,6 +75,89 @@ pub const Mode = union(enum) {
 };
 
 pub const Assets = std.AutoArrayHashMapUnmanaged(PathName, std.atomic.Value(u32));
+
+/// Per site asset state for `Asset.linkHashed()`.
+///
+/// The digest is computed on first use and then shared by every render
+/// thread: the first caller moves `state` from `unhashed` to `hashing`,
+/// computes the digest and publishes it by storing `ready`.
+pub const HashedAsset = struct {
+    /// Number of `linkHashed()` references. When greater than zero the
+    /// asset is also installed under its hashed name.
+    rc: std.atomic.Value(u32) = .init(0),
+    state: std.atomic.Value(State) = .init(.unhashed),
+    /// Lowercase hex of the first `digest_len` bytes of the SHA-256 of
+    /// the asset contents. Only valid once `state` is `ready`.
+    digest: [digest_len * 2]u8 = undefined,
+
+    pub const digest_len = 8;
+    pub const State = enum(u8) { unhashed, hashing, ready };
+};
+
+/// Returns the hex digest of the site asset at `index` in `site_assets`,
+/// reading and hashing the file on first use. `sub_path` is the asset path
+/// relative to the assets directory. Safe to call from multiple threads.
+pub fn siteAssetDigest(
+    b: *const Build,
+    io: Io,
+    gpa: Allocator,
+    index: usize,
+    sub_path: []const u8,
+) ![]const u8 {
+    const ha = &b.site_assets_hashed[index];
+    while (true) switch (ha.state.load(.acquire)) {
+        .ready => return &ha.digest,
+        .hashing => std.atomic.spinLoopHint(),
+        .unhashed => {
+            if (ha.state.cmpxchgStrong(
+                .unhashed,
+                .hashing,
+                .acquire,
+                .monotonic,
+            ) != null) continue;
+            // Let another thread retry instead of spinning forever.
+            errdefer ha.state.store(.unhashed, .release);
+
+            const data = try b.site_assets_dir.readFileAlloc(
+                io,
+                sub_path,
+                gpa,
+                .unlimited,
+            );
+            defer gpa.free(data);
+
+            const Sha256 = std.crypto.hash.sha2.Sha256;
+            var full: [Sha256.digest_length]u8 = undefined;
+            Sha256.hash(data, &full, .{});
+            ha.digest = std.fmt.bytesToHex(
+                full[0..HashedAsset.digest_len].*,
+                .lower,
+            );
+            ha.state.store(.ready, .release);
+            return &ha.digest;
+        },
+    };
+}
+
+/// Writes `sub_path` with `digest` inserted before the file extension:
+///
+///     css/style.css -> css/style.<digest>.css
+///     LICENSE       -> LICENSE.<digest>
+///     .htaccess     -> .htaccess.<digest>
+pub fn writeHashedPath(w: *Writer, sub_path: []const u8, digest: []const u8) !void {
+    const base_start = if (std.mem.lastIndexOfScalar(u8, sub_path, '/')) |i| i + 1 else 0;
+    const basename = sub_path[base_start..];
+    const ext_start = if (std.mem.lastIndexOfScalar(u8, basename, '.')) |i|
+        if (i == 0) sub_path.len else base_start + i
+    else
+        sub_path.len;
+
+    try w.print("{s}.{s}{s}", .{
+        sub_path[0..ext_start],
+        digest,
+        sub_path[ext_start..],
+    });
+}
 pub const Templates = std.AutoArrayHashMapUnmanaged(PathName, Template);
 
 pub fn deinit(b: *const Build, io: Io, gpa: Allocator) void {
@@ -95,6 +182,7 @@ pub fn deinit(b: *const Build, io: Io, gpa: Allocator) void {
         var dir = b.site_assets_dir;
         dir.close(io);
     }
+    gpa.free(b.site_assets_hashed);
     switch (b.mode) {
         .memory => {},
         .disk => |disk| {
