@@ -49,8 +49,7 @@ layouts_dir: Io.Dir,
 templates: Templates = .{},
 site_assets_dir: Io.Dir,
 site_assets: Assets = .empty,
-/// Content hash state of each site asset, indexed like `site_assets`.
-/// Filled lazily by `Asset.linkHashed()`.
+/// Indexed like `site_assets`, used by `linkHashed()`.
 site_assets_hashed: []HashedAsset = &.{},
 i18n_dir: Io.Dir,
 // Translation key map. Each entry is a slice with the same length as the

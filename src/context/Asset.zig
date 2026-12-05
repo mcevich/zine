@@ -133,18 +133,17 @@ pub const Builtins = struct {
     pub const linkHashed = struct {
         pub const signature: Signature = .{ .ret = .String };
         pub const docs_description =
-            \\Like `link`, but installs the asset under a name that contains
-            \\a hash of its contents, so that it can be cached indefinitely.
+            \\Returns a link to the asset, with a hash of its contents
+            \\added to the filename.
             \\
-            \\    `assets/css/style.css` -> `public/css/style.0123456789abcdef.css`
+            \\Calling `linkHashed` on an asset will cause it to be installed
+            \\under the hashed name, which changes every time the file does.
+            \\This lets you cache assets forever.
             \\
-            \\Editing the file changes its link, so browsers and CDNs fetch
-            \\the new version instead of serving a stale copy. This matters
-            \\most together with `sriHash`, where a stale copy is rejected
-            \\outright.
+            \\  `assets/css/style.css` -> `public/css/style.0123456789abcdef.css`
             \\
-            \\Only site assets are supported. The development server serves
-            \\the asset under its original name.
+            \\Only site assets are supported. The development server keeps
+            \\using the original name.
         ;
         pub const examples =
             \\<link rel="stylesheet" href="$site.asset('style.css').linkHashed()">
@@ -166,7 +165,7 @@ pub const Builtins = struct {
             }
 
             const b = ctx._meta.build;
-            // The dev server looks assets up by their original name.
+            // the dev server only knows assets by their original name
             if (b.mode == .memory) return link.call(asset, gpa, ctx, args);
 
             var path_buf: [std.fs.max_path_bytes]u8 = undefined;
