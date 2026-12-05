@@ -19,6 +19,7 @@ const String = StringTable.String;
 const PathName = PathTable.PathName;
 
 const Git = @import("Git.zig");
+const HashedAsset = @import("HashedAsset.zig");
 
 const log = std.log.scoped(.build);
 const cache_dir_basename = ".zine-cache";
@@ -48,6 +49,8 @@ layouts_dir: Io.Dir,
 templates: Templates = .{},
 site_assets_dir: Io.Dir,
 site_assets: Assets = .empty,
+/// Indexed like `site_assets`, used by `linkHashed()`.
+site_assets_hashed: []HashedAsset = &.{},
 i18n_dir: Io.Dir,
 // Translation key map. Each entry is a slice with the same length as the
 // number of variants.
@@ -71,6 +74,7 @@ pub const Mode = union(enum) {
 };
 
 pub const Assets = std.AutoArrayHashMapUnmanaged(PathName, std.atomic.Value(u32));
+
 pub const Templates = std.AutoArrayHashMapUnmanaged(PathName, Template);
 
 pub fn deinit(b: *const Build, io: Io, gpa: Allocator) void {
@@ -95,6 +99,7 @@ pub fn deinit(b: *const Build, io: Io, gpa: Allocator) void {
         var dir = b.site_assets_dir;
         dir.close(io);
     }
+    gpa.free(b.site_assets_hashed);
     switch (b.mode) {
         .memory => {},
         .disk => |disk| {

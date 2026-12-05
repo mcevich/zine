@@ -18,6 +18,7 @@ const PathName = PathTable.PathName;
 const html = @import("../render/html.zig");
 const join = @import("../root.zig").join;
 const Signature = @import("doctypes.zig").Signature;
+const HashedAsset = @import("../HashedAsset.zig");
 
 _meta: struct {
     ref: []const u8,
@@ -125,6 +126,72 @@ pub const Builtins = struct {
                     w.print("{s}", .{op}) catch return error.OutOfMemory;
                 },
             }
+
+            return Value.from(gpa, buf.written());
+        }
+    };
+    pub const linkHashed = struct {
+        pub const signature: Signature = .{ .ret = .String };
+        pub const docs_description =
+            \\Returns a link to the asset, with a hash of its contents
+            \\added to the filename.
+            \\
+            \\Calling `linkHashed` on an asset will cause it to be installed
+            \\under the hashed name, which changes every time the file does.
+            \\This lets you cache assets forever.
+            \\
+            \\  `assets/css/style.css` -> `public/css/style.0123456789abcdef.css`
+            \\
+            \\Only site assets are supported. The development server keeps
+            \\using the original name.
+        ;
+        pub const examples =
+            \\<link rel="stylesheet" href="$site.asset('style.css').linkHashed()">
+        ;
+        pub fn call(
+            asset: Asset,
+            gpa: Allocator,
+            ctx: *const context.Root,
+            args: []const Value,
+        ) context.CallError!Value {
+            const bad_arg: Value = .{ .err = "expected 0 arguments" };
+            if (args.len != 0) return bad_arg;
+
+            switch (asset._meta.kind) {
+                .site => {},
+                .page, .build => return .{
+                    .err = "linkHashed() only supports site assets, use link() instead",
+                },
+            }
+
+            const b = ctx._meta.build;
+            // the dev server only knows assets by their original name
+            if (b.mode == .memory) return link.call(asset, gpa, ctx, args);
+
+            var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const sub_path = std.fmt.bufPrint(&path_buf, "{f}", .{
+                asset._meta.url.fmt(&b.st, &b.pt, null, ""),
+            }) catch unreachable;
+
+            const index = b.site_assets.getIndex(asset._meta.url).?;
+            const hashed = &b.site_assets_hashed[index];
+            const digest = hashed.getDigest(
+                ctx._meta.io,
+                gpa,
+                b.site_assets_dir,
+                sub_path,
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return .{ .err = "i/o error while reading asset file" },
+            };
+            _ = hashed.rc.fetchAdd(1, .acq_rel);
+
+            var buf: Writer.Allocating = .init(gpa);
+            errdefer buf.deinit();
+
+            const w = &buf.writer;
+            html.printAssetUrlPrefix(ctx, ctx.page, w) catch return error.OutOfMemory;
+            HashedAsset.writePath(w, sub_path, digest) catch return error.OutOfMemory;
 
             return Value.from(gpa, buf.written());
         }

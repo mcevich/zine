@@ -13,6 +13,7 @@ const fatal = @import("fatal.zig");
 const worker = @import("worker.zig");
 pub const context = @import("context.zig");
 const Build = @import("Build.zig");
+const HashedAsset = @import("HashedAsset.zig");
 const Variant = @import("Variant.zig");
 const StringTable = @import("StringTable.zig");
 const String = StringTable.String;
@@ -650,6 +651,11 @@ pub fn run(
         }
 
         const asset_dir_map = try build.scanSiteAssets(io, gpa, arena);
+        build.site_assets_hashed = try gpa.alloc(
+            HashedAsset,
+            build.site_assets.entries.len,
+        );
+        @memset(build.site_assets_hashed, .{});
         for (asset_dir_map.keys(), asset_dir_map.values()) |k, v| {
             log.debug("[{s}] -> {}-{} ({})", .{ k, v.start, v.end, v.last_for });
         }
@@ -1789,9 +1795,11 @@ pub fn run(
         };
 
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        var site_it = build.site_assets.iterator();
-        while (site_it.next()) |entry| {
-            const key = entry.key_ptr.*;
+        for (
+            build.site_assets.keys(),
+            build.site_assets.values(),
+            build.site_assets_hashed,
+        ) |key, rc, *hashed| {
             // const path = buf[0..key.path.bytesSlice(
             //     &build.st,
             //     &build.pt,
@@ -1809,7 +1817,7 @@ pub fn run(
                 ),
             }) catch unreachable;
 
-            if (entry.value_ptr.raw > 0) {
+            if (rc.raw > 0) {
                 _ = build.site_assets_dir.updateFile(
                     io,
                     path,
@@ -1817,6 +1825,25 @@ pub fn run(
                     std.mem.trimStart(u8, path, "/"),
                     .{},
                 ) catch |err| fatal.file(path, err);
+            }
+
+            if (hashed.rc.raw > 0) {
+                assert(hashed.state.raw == .ready);
+                var hashed_buf: [std.fs.max_path_bytes]u8 = undefined;
+                var hashed_w: Writer = .fixed(&hashed_buf);
+                HashedAsset.writePath(
+                    &hashed_w,
+                    std.mem.trimStart(u8, path, "/"),
+                    &hashed.digest,
+                ) catch fatal.msg("asset path too long: '{s}'", .{path});
+                const hashed_path = hashed_w.buffered();
+                _ = build.site_assets_dir.updateFile(
+                    io,
+                    path,
+                    site_assets_install_dir,
+                    hashed_path,
+                    .{},
+                ) catch |err| fatal.file(hashed_path, err);
             }
         }
     }
